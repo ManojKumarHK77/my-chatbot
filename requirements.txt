@@ -1,2 +1,2 @@
 google-genai
-streamlit
+streamlit>=1.43
