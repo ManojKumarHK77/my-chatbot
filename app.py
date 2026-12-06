@@ -1,12 +1,14 @@
 import os
+from datetime import datetime, timezone, timedelta
+
 import streamlit as st
 from google import genai
 from google.genai import types, errors
 
 # ================== CONFIG (edit these) ==================
 PROJECT_TITLE = "Ask Me Anything - AI Chatbot"
-COLLEGE_INFO = "College Project by Manoj Kumar H K, CSE dept, SSCE"
-MODEL = "gemini-3.1-flash-lite"     # if you get a "model not found" error, see the note in the chat
+COLLEGE_INFO = "College Project by Manoj Kumar H K, CSE Dept, SSCE"
+MODEL = "gemini-3.1-flash-lite"
 MAX_MESSAGES_PER_VISITOR = 15      # free plan has daily limits, so keep this small
 SYSTEM_PROMPT = (
     "You are a friendly, knowledgeable AI assistant that answers questions on any "
@@ -24,6 +26,8 @@ EXAMPLES = [
     "Give me tips to prepare for placements",
 ]
 # =========================================================
+
+IST = timezone(timedelta(hours=5, minutes=30))
 
 st.set_page_config(page_title=PROJECT_TITLE, page_icon="🤖", layout="centered")
 
@@ -56,8 +60,8 @@ with st.sidebar:
     st.header("About")
     st.markdown(COLLEGE_INFO)
     st.markdown(
-        "This chatbot is powered by **Google Gemini** and can search the web "
-        "for current information."
+        "This chatbot is powered by **Google Gemini**. It uses live web search "
+        "for current information when available."
     )
     st.info("AI can make mistakes. Please verify important information.")
     if st.button("🗑️ New chat", use_container_width=True):
@@ -87,23 +91,40 @@ def build_contents():
     return contents
 
 
-def stream_reply():
+def build_system_prompt():
+    now = datetime.now(IST).strftime("%A, %d %B %Y, %I:%M %p IST")
+    return (
+        SYSTEM_PROMPT
+        + f"\n\nThe current date and time is {now}. Use this whenever the user asks "
+        "about today's date, the day or the time. For news and current events, rely "
+        "on web search results when they are available. If you cannot search, say "
+        "that you cannot access live news right now instead of guessing."
+    )
+
+
+def stream_reply(info):
     contents = build_contents()
+    system = build_system_prompt()
     with_search = types.GenerateContentConfig(
-        system_instruction=SYSTEM_PROMPT,
+        system_instruction=system,
         tools=[types.Tool(google_search=types.GoogleSearch())],
     )
-    plain = types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT)
+    plain = types.GenerateContentConfig(system_instruction=system)
+
+    started = False
     try:
         for chunk in client.models.generate_content_stream(
-            model=MODEL, contents=contents, config=plain
+            model=MODEL, contents=contents, config=with_search
         ):
             if chunk.text:
+                started = True
                 yield chunk.text
-    except errors.APIError as e:
-        if getattr(e, "code", None) == 429:
+        info["search"] = True
+    except errors.APIError:
+        if started:
             raise
-        # web search not available -> answer without it
+        # search failed or is over its quota -> answer without it
+        info["search"] = False
         for chunk in client.models.generate_content_stream(
             model=MODEL, contents=contents, config=plain
         ):
@@ -128,13 +149,16 @@ if prompt:
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
+        info = {"search": True}
         try:
-            reply = st.write_stream(stream_reply())
+            reply = st.write_stream(stream_reply(info))
             st.session_state.messages.append({"role": "assistant", "content": reply})
+            if not info["search"]:
+                st.caption("ℹ️ Live web search was unavailable for this answer, so it may not include the latest news.")
         except errors.APIError as e:
             st.session_state.messages.pop()
             if getattr(e, "code", None) == 429:
-                st.error(f"Real error: {e}")
+                st.error("The chatbot is busy or has reached its free daily limit. Please try again later.")
             else:
                 st.error("Something went wrong. Please try again.")
         except Exception:
